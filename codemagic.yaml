@@ -1,0 +1,111 @@
+workflows:
+  l10-macos-foundation-verification:
+    name: L10 macOS Foundation Verification
+    max_build_duration: 10
+    instance_type: mac_mini_m2
+    environment:
+      xcode: latest
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: main
+          include: true
+          source: true
+    scripts:
+      - name: Check macOS environment
+        script: |
+          set -euo pipefail
+          {
+            sw_vers
+            swift --version
+            xcodebuild -version
+          } 2>&1 | tee l10-verification.log
+      - name: Test bundle identifier and path traversal
+        script: |
+          set -euo pipefail
+          cat > l10-test.swift <<'SWIFT'
+          import Foundation
+
+          let fm = FileManager.default
+          let root = fm.temporaryDirectory
+              .appendingPathComponent("l10-safe-test-\(UUID().uuidString)")
+
+          defer {
+              try? fm.removeItem(at: root)
+          }
+
+          let base = root
+              .appendingPathComponent("storage")
+              .appendingPathComponent("idb-applications")
+
+          let victim = root.appendingPathComponent("victim")
+          let app = root.appendingPathComponent("Test.app")
+              .appendingPathComponent("Contents")
+
+          try fm.createDirectory(at: base, withIntermediateDirectories: true)
+          try fm.createDirectory(at: victim, withIntermediateDirectories: true)
+          try fm.createDirectory(at: app, withIntermediateDirectories: true)
+
+          let sentinel = victim.appendingPathComponent("sentinel.txt")
+          try Data("L10 harmless sentinel".utf8).write(to: sentinel)
+
+          let identifier = "../../victim"
+
+          let plist: [String: Any] = [
+              "CFBundleIdentifier": identifier,
+              "CFBundleName": "Test",
+              "CFBundlePackageType": "APPL"
+          ]
+
+          let plistData = try PropertyListSerialization.data(
+              fromPropertyList: plist,
+              format: .xml,
+              options: 0
+          )
+
+          try plistData.write(
+              to: app.appendingPathComponent("Info.plist")
+          )
+
+          let bundleURL = root.appendingPathComponent("Test.app")
+          let bundle = Bundle(url: bundleURL)
+          let accepted = bundle?.bundleIdentifier
+
+          print("Bundle URL: \(bundleURL.path)")
+          print("Requested identifier: \(identifier)")
+          print("Bundle accepted identifier: \(accepted ?? "REJECTED")")
+
+          let constructed = base.appendingPathComponent(identifier)
+          let resolved = constructed.standardizedFileURL
+
+          print("Base path: \(base.path)")
+          print("Constructed path: \(constructed.path)")
+          print("Standardized path: \(resolved.path)")
+          print("Expected victim path: \(victim.standardizedFileURL.path)")
+
+          guard resolved == victim.standardizedFileURL else {
+              print("RESULT: PATH DID NOT ESCAPE AS EXPECTED")
+              exit(0)
+          }
+
+          guard accepted == identifier else {
+              print("RESULT: PATH TRAVERSAL WORKS, BUT BUNDLE IDENTIFIER WAS NOT ACCEPTED")
+              exit(0)
+          }
+
+          guard resolved.path.hasPrefix(root.standardizedFileURL.path + "/") else {
+              fatalError("Safety check failed: target escaped temporary sandbox")
+          }
+
+          print("Sentinel exists before operation: \(fm.fileExists(atPath: sentinel.path))")
+
+          try fm.removeItem(at: resolved)
+
+          print("Sentinel exists after operation: \(fm.fileExists(atPath: sentinel.path))")
+          print("RESULT: FOUNDATION ACCEPTED THE IDENTIFIER AND THE SANDBOXED DELETE REACHED THE VICTIM DIRECTORY")
+          SWIFT
+
+          swift l10-test.swift 2>&1 | tee -a l10-verification.log
+    artifacts:
+      - l10-verification.log
