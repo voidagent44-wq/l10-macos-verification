@@ -109,3 +109,67 @@ workflows:
           swift l10-test.swift 2>&1 | tee -a l10-verification.log
     artifacts:
       - l10-verification.log
+
+  l10-idb-integration:
+    name: L10 Real IDB Integration Verification
+    max_build_duration: 45
+    instance_type: mac_mini_m2
+    environment:
+      xcode: latest
+      vars:
+        IDB_REPO_URL: "https://github.com/meta/idb.git"
+        IDB_PINNED_COMMIT: "cbc4d09aacf5075b96c50ee60ba6cab23d680fa6"
+    scripts:
+      - name: Check macOS environment and install minimal build tools
+        script: |
+          set -euo pipefail
+          {
+            sw_vers
+            swift --version
+            xcodebuild -version
+            brew install xcodegen protobuf
+            xcodegen --version
+            protoc --version
+          } 2>&1 | tee l10-idb-integration.log
+      - name: Checkout meta/idb at pinned commit
+        script: |
+          set -euo pipefail
+          {
+            rm -rf idb-src
+            git init idb-src
+            cd idb-src
+            git remote add origin "$IDB_REPO_URL"
+            git fetch --depth 1 origin "$IDB_PINNED_COMMIT"
+            git checkout --detach "$IDB_PINNED_COMMIT"
+            git rev-parse HEAD
+          } 2>&1 | tee -a l10-idb-integration.log
+      - name: Inject focused L10 integration test into CompanionLibTests
+        script: |
+          set -euo pipefail
+          cp tests/L10BundleIdentifierTraversalTests.swift \
+             idb-src/CompanionLibTests/Tests/Unit/L10BundleIdentifierTraversalTests.swift
+          ls -la idb-src/CompanionLibTests/Tests/Unit/L10BundleIdentifierTraversalTests.swift \
+            2>&1 | tee -a l10-idb-integration.log
+      - name: Build CompanionLibTests prerequisites via build.sh
+        script: |
+          set -euo pipefail
+          cd idb-src
+          ./build.sh build companion_tests 2>&1 | tee -a ../l10-idb-integration.log
+      - name: Run L10BundleIdentifierTraversalTests against real IDB storage
+        script: |
+          set -euo pipefail
+          cd idb-src
+          IDB_XCODEBUILD_ROOT="$PWD/Build/CompanionTests" \
+            xcodebuild \
+            SWIFT_ENABLE_EXPLICIT_MODULES=NO \
+            -project Companion/idb_companion.xcodeproj \
+            -scheme CompanionLibTests \
+            -sdk macosx \
+            -derivedDataPath "$PWD/Build" \
+            -only-testing:CompanionLibTests/L10BundleIdentifierTraversalTests \
+            -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 60 \
+            -maximum-test-execution-time-allowance 180 \
+            test 2>&1 | tee -a ../l10-idb-integration.log
+    artifacts:
+      - l10-idb-integration.log
