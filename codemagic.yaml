@@ -154,7 +154,7 @@ workflows:
         script: |
           set -euo pipefail
           cd idb-src
-          bash -c 'set -euo pipefail; source ./build.sh; setup_build_directory; check_xcode_version; regenerate_projects; build_companion_tests' \
+          bash -c 'set -eo pipefail; source ./build.sh; setup_build_directory; check_xcode_version; regenerate_projects; build_companion_tests' \
             2>&1 | tee -a ../l10-idb-integration.log
       - name: Run L10BundleIdentifierTraversalTests against real IDB storage
         script: |
