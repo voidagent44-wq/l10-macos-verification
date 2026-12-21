@@ -181,4 +181,78 @@ struct L10BundleIdentifierTraversalTests {
       }
     )
   }
+
+  @Test
+  func streamedAppIdentifierTargetsSiblingFrameworkStorage() async throws {
+    let harness = try MacInstallHarness()
+    let fm = FileManager.default
+
+    let auxRoot = URL(fileURLWithPath: harness.target.auxillaryDirectory).standardizedFileURL
+    let appBase = harness.executor.storageManager.application.basePath.standardizedFileURL
+    let frameworkBase = harness.executor.storageManager.framework.basePath.standardizedFileURL
+    let identifier = "../\(frameworkBase.lastPathComponent)"
+    let constructed = appBase.appendingPathComponent(identifier)
+    let resolved = constructed.standardizedFileURL
+    let marker = frameworkBase.appendingPathComponent("l10-framework-marker.txt")
+    let bundleName = "Sample"
+    let expectedDestination = frameworkBase.appendingPathComponent("\(bundleName).app").standardizedFileURL
+
+    // Strict containment assertions before any filesystem mutation.
+    try #require(
+      auxRoot.path.contains("/idb-mac-cwd/") || auxRoot.path.contains("/idb-mac-aux/"),
+      "Safety abort: auxRoot \(auxRoot.path) is not a disposable MacDevice directory"
+    )
+    try #require(appBase.deletingLastPathComponent().path == auxRoot.path)
+    try #require(frameworkBase.deletingLastPathComponent().path == auxRoot.path)
+    try #require(frameworkBase.lastPathComponent == "idb-frameworks")
+    try #require(resolved.path == frameworkBase.path)
+    try #require(expectedDestination.path.hasPrefix(frameworkBase.path + "/"))
+
+    try Self.sentinelContents.write(to: marker)
+    let markerBefore = fm.fileExists(atPath: marker.path)
+    let markerBytesBefore = try? Data(contentsOf: marker)
+    try #require(markerBefore && markerBytesBefore == Self.sentinelContents)
+
+    let app = try harness.makeBundle(named: bundleName, extension: "app", identifier: identifier)
+    let stream = try await harness.gzippedTar(of: app)
+
+    var installedArtifact: InstalledArtifact?
+    var installErrorDescription: String?
+    do {
+      installedArtifact = try await harness.executor.install(.application(makeDebuggable: false), from: .stream(stream))
+    } catch {
+      installErrorDescription = String(describing: error)
+    }
+
+    let (markerAfter, frameworkDirExistsAfter, destinationExists, destinationType, infoPlistExists) =
+      withExtendedLifetime(harness) {
+        let markerAfter = fm.fileExists(atPath: marker.path)
+        let frameworkDirExistsAfter = fm.fileExists(atPath: frameworkBase.path)
+        let destinationExists = fm.fileExists(atPath: expectedDestination.path)
+        let destinationType = (try? fm.attributesOfItem(atPath: expectedDestination.path))?[.type] as? FileAttributeType
+        let infoPlistExists = fm.fileExists(atPath: expectedDestination.appendingPathComponent("Info.plist").path)
+        return (markerAfter, frameworkDirExistsAfter, destinationExists, destinationType, infoPlistExists)
+      }
+
+    print("[L10:cross-storage] auxRoot=\(auxRoot.path)")
+    print("[L10:cross-storage] appBase=\(appBase.path)")
+    print("[L10:cross-storage] frameworkBase=\(frameworkBase.path)")
+    print("[L10:cross-storage] identifier=\(identifier)")
+    print("[L10:cross-storage] resolved=\(resolved.path)")
+    print("[L10:cross-storage] markerBefore=\(markerBefore)")
+    print("[L10:cross-storage] markerAfter=\(markerAfter)")
+    print("[L10:cross-storage] frameworkDirExistsAfter=\(frameworkDirExistsAfter)")
+    print("[L10:cross-storage] destinationExists=\(destinationExists)")
+    print("[L10:cross-storage] destinationType=\(String(describing: destinationType))")
+    print("[L10:cross-storage] infoPlistExists=\(infoPlistExists)")
+    print("[L10:cross-storage] installError=\(installErrorDescription ?? "nil")")
+    print("[L10:cross-storage] artifactPath=\(installedArtifact?.path.standardizedFileURL.path ?? "nil")")
+
+    #expect(installErrorDescription == nil, "Cross-storage install threw an error: \(installErrorDescription ?? "")")
+    #expect(installedArtifact?.name == identifier)
+    #expect(installedArtifact?.path.standardizedFileURL.path == expectedDestination.path)
+    #expect(!markerAfter, "Framework storage marker survived at \(marker.path)")
+    #expect(frameworkDirExistsAfter, "Framework storage directory was not recreated")
+    #expect(destinationExists && destinationType == .typeDirectory && infoPlistExists)
+  }
 }
